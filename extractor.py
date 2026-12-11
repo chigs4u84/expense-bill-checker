@@ -5,6 +5,10 @@ from PIL import Image, ImageOps
 
 API_URL = "https://api.anthropic.com/v1/messages"
 
+
+class FatalAPIError(RuntimeError):
+    """Problem that affects every bill (no credit, bad key): stop the run."""
+
 SCHEMA = {
     "type": "object",
     "properties": {
@@ -24,15 +28,12 @@ SCHEMA = {
         "igst": {"type": "number"},
         "total_amount": {"type": "number", "description": "Final payable amount (after round-off). 0 if unreadable."},
         "amount_is_estimate": {"type": "boolean", "description": "True if the amount is marked est./estimated/approx or the ride/order is not completed."},
-        "customer_name": {"type": "string"},
-        "place": {"type": "string", "description": "Vendor city/state."},
-        "items_summary": {"type": "string", "description": "Very short, e.g. 'rice thali x2, omelette x2'."},
         "handwritten": {"type": "boolean"},
         "legibility": {"type": "string", "enum": ["high", "medium", "low"]},
         "tampering_suspected": {"type": "boolean", "description": "Overwritten/altered figures, mismatched fonts, digitally edited."},
-        "tampering_reason": {"type": "string"},
+        "tampering_reason": {"type": "string", "description": "Max 10 words; empty if no tampering."},
         "confidence": {"type": "number", "description": "0-1 confidence that date and total_amount are read correctly."},
-        "notes": {"type": "string"},
+        "notes": {"type": "string", "description": "Empty unless critical for audit (e.g. other bills in image). Max 15 words."},
     },
     "required": ["is_bill", "doc_type", "vendor_name", "vendor_gstin", "invoice_no", "bill_date",
                  "taxable_value", "cgst", "sgst", "igst", "total_amount", "amount_is_estimate",
@@ -46,8 +47,8 @@ Rules:
 - total_amount = the final amount paid (grand total / net payable / rounded total).
 - Dates are day-first (DD-MM-YYYY) in India. Output YYYY-MM-DD.
 - Handwritten Hindi/English bills are normal: read the total carefully.
-- If several bills are in one image, record the first in the fields and mention the others (with totals) in notes.
-- Keep text fields short (under 15 words). Leave notes empty unless something matters for audit.
+- If several bills are in one image, record the first in the fields and list the other totals in notes.
+- Be brief: vendor_name max 6 words, notes usually empty.
 - For app screenshots (Uber/Ola/Rapido/Porter/Swiggy/UPI) set doc_type accordingly and flag estimates."""
 
 
@@ -96,17 +97,19 @@ class Extractor:
         self.ulock = threading.Lock()
         self.session = requests.Session()
 
-    def extract(self, path, model, h=None):
+    def extract(self, path, model, h=None, max_px=None):
         h = h or file_hash(path)
-        hit = self.cache.get(h, model)
+        px = int(max_px or self.max_px)
+        ckey = f"{model}|{px}"
+        hit = self.cache.get(h, ckey)
         if hit is not None:
             with self.ulock:
                 self.usage["cached"] += 1
             return hit
-        img = prepare_image(path, self.max_px)
+        img = prepare_image(path, px)
         body = {
             "model": model,
-            "max_tokens": 1024,
+            "max_tokens": 600,
             "tools": [{"name": "record_bill", "description": "Record the bill's fields.", "input_schema": SCHEMA}],
             "tool_choice": {"type": "auto"},
             "messages": [{"role": "user", "content": [
@@ -124,7 +127,9 @@ class Extractor:
                     time.sleep(min(60, 4 * 2 ** attempt))
                     continue
                 if r.status_code == 400 and "credit balance" in r.text.lower():
-                    raise RuntimeError("API credit balance too low - top up at console.anthropic.com")
+                    raise FatalAPIError("Claude API credit balance is too low. Top up at console.anthropic.com, then run again (bills already read are saved).")
+                if r.status_code in (401, 403):
+                    raise FatalAPIError("Claude API key rejected. Check the key in Settings.")
                 if r.status_code != 200:
                     raise RuntimeError(f"API error {r.status_code}: {r.text[:300]}")
                 j = r.json()
@@ -138,7 +143,7 @@ class Extractor:
                     self.usage["output_tokens"] += u.get("output_tokens", 0)
                     self.usage["calls"] += 1
                 data["_model"] = model
-                self.cache.put(h, model, data)
+                self.cache.put(h, ckey, data)
                 return data
             except requests.RequestException as e:
                 last = str(e)

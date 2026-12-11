@@ -6,7 +6,7 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 import pandas as pd
 
 from settings import CATEGORIES, app_dir
-from extractor import Extractor, Cache, file_hash
+from extractor import Extractor, Cache, file_hash, FatalAPIError
 import report
 
 IMG_EXT = {".jpg", ".jpeg", ".png", ".webp", ".bmp", ".tif", ".tiff", ".heic"}
@@ -138,6 +138,7 @@ class Run:
         self.progress = progress or (lambda done, total, msg="": None)
         self.log = log or print
         self.stop_flag = stop_flag or threading.Event()
+        self.fatal = None
 
     # ---- step 1: load
     def load(self):
@@ -168,6 +169,10 @@ class Run:
             try:
                 b["hash"] = file_hash(b["path"])
                 b.update(self.ex.extract(b["path"], s["model"], b["hash"]))
+            except FatalAPIError as ex:
+                self.fatal = str(ex)
+                self.stop_flag.set()
+                b["_error"] = str(ex)
             except Exception as ex:
                 b["_error"] = str(ex)
             return b
@@ -180,6 +185,8 @@ class Run:
                     self.progress(done, total, f"Reading bills… {done}/{total}")
                 if self.stop_flag.is_set():
                     break
+        if self.fatal:
+            raise RuntimeError(self.fatal)
         if self.stop_flag.is_set():
             raise RuntimeError("Stopped by user")
         errs = [b for b in self.bills if b.get("_error")]
@@ -195,7 +202,12 @@ class Run:
 
         def work(b):
             try:
-                d = self.ex.extract(b["path"], s["second_read_model"], b.get("hash"))
+                if self.fatal:
+                    return
+                d = self.ex.extract(b["path"], s["second_read_model"], b.get("hash"), int(s.get("second_read_max_px", 1568)))
+            except FatalAPIError as ex:
+                self.fatal = str(ex)
+                return
             except Exception as ex:
                 b["_reread"] = True
                 self.log(f"Second read failed for {os.path.basename(b['path'])}: {str(ex)[:150]}")
@@ -388,18 +400,18 @@ class Run:
         self.load()
         self.extract()
         self.validate()
-        if s.get("second_read_on_mismatch") and s.get("second_read_model") and s["second_read_model"] != s["model"]:
+        if s.get("second_read_on_mismatch") and s.get("second_read_model"):
+            # re-read only folders where bills fall short of the claim (money at stake)
             todo = []
             for key, res in self.results.items():
                 for cat, v in res["cats"].items():
                     if v["status"] == "SHORT":
                         todo += self.by_folder.get((key, cat), [])
-            todo += [b for b in self.bills if not b.get("_reread") and (
-                b.get("_error") or num(b.get("total_amount")) <= 0 or b.get("legibility") == "low"
-                or num(b.get("confidence")) < 0.6 or (b.get("_bill_date") and any("outside claim dates" in x for x in b["_errors"])))]
             uniq = list({id(b): b for b in todo if not b.get("_reread")}.values())
             if uniq:
                 self.reread(uniq)
+                if self.fatal:
+                    raise RuntimeError(self.fatal)
                 self.validate()
         self.progress(1, 1, "Writing report…")
         report.write(self, out_path)
