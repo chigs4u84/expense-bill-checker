@@ -14,7 +14,7 @@ jobs:
         with:
           python-version: "3.11"
       - run: pip install -r requirements.txt
-      - run: pyinstaller --onefile --windowed --name ExpenseBillChecker --hidden-import engine --hidden-import report --hidden-import extractor gui.py
+      - run: pyinstaller --onefile --windowed --name ExpenseBillChecker --hidden-import engine --hidden-import report --hidden-import extractor --hidden-import rules --hidden-import PIL._tkinter_finder gui.py
       - uses: softprops/action-gh-release@v2
         with:
           tag_name: v1.0.${{ github.run_number }}

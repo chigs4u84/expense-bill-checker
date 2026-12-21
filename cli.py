@@ -25,8 +25,8 @@ if a.only_emps:
     def load():
         orig_load()
         run.bills = [b for b in run.bills if b["emp"] in keep]
-        run.df = run.df[run.df["_key"].str.split("|").str[0].isin(keep)].copy()
-        print(f"\nRestricted to {len(run.df)} rows, {len(run.bills)} bills")
+        run.claims = [c for c in run.claims if c["emp"] in keep]
+        print(f"\nRestricted to {len(run.claims)} claims, {len(run.bills)} bills")
     run.load = load
 run.go(a.out)
 print("\nSaved", a.out)

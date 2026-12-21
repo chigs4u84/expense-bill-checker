@@ -1,5 +1,7 @@
 """Settings: defaults, load/save to a JSON file in the user's app-data folder."""
-import json, os, sys, copy
+import json, os, copy
+
+import rules
 
 APP_NAME = "BillValidator"
 
@@ -12,7 +14,6 @@ def app_dir():
 
 
 # Category folder name -> Excel amount columns.
-# kind: "bill" = every rupee needs a bill.
 CATEGORIES = {
     "Business_entertainment": {
         "label": "Business Entertainment",
@@ -51,17 +52,16 @@ DEFAULTS = {
     "workers": 16,
     "max_image_px": 1280,
     "second_read_max_px": 1568,
-    "tolerance_rs": 10.0,
-    "tolerance_pct": 1.0,
-    "date_grace_days": 1,
-    "own_vehicle_modes": ["Bike", "Car"],
+    "usd_inr": 90.0,             # only for showing the estimated cost in rupees
+    "rules_text": rules.DEFAULT_TEXT,
+    "rules": rules.DEFAULT_RULES,
+    # notes only, they never change the status
     "flag_sunday": True,
-    "accept_app_screenshots": True,      # Uber/Ola/Rapido/Porter/Swiggy receipts in app
-    "accept_payment_screenshots": True,  # UPI / GPay / PhonePe payment proof only
     "check_gst_column": True,
     "holidays": [],  # list of "YYYY-MM-DD"
     # daily limit per grade per category folder; 0 = no limit
     "policy": {g: {c: 0 for c in CATEGORIES} for g in GRADES},
+    "last_excel": "", "last_images": "", "unfinished": False,
 }
 
 
@@ -85,6 +85,7 @@ def load():
                     s[k] = v
         except Exception:
             pass
+    s["rules"] = rules.clean(s["rules"])
     env_key = os.environ.get("ANTHROPIC_API_KEY")
     if env_key and not s["api_key"]:
         s["api_key"] = env_key
